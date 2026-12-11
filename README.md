@@ -318,7 +318,7 @@ Manages mailboxes, forwards, mailing lists, and filters.
 
 | Action | Required Params | Description |
 |--------|----------------|-------------|
-| `create_session` | - | Create new auth session |
+| `create_session` | `otp` (optional) | Log in with 2FA PIN, session lasts 60 min and is extended on every call |
 | `get_space` | - | Disk space overview |
 | `get_space_usage` | `directory` | Detailed space usage for a directory |
 | `get_traffic` | - | Traffic statistics |
@@ -372,6 +372,8 @@ Manages mailboxes, forwards, mailing lists, and filters.
 2. Receives session token (valid 60 minutes, auto-refreshes)
 3. All subsequent API calls use `kas_auth_type: "session"` with the token
 4. On session expiry or invalidation, automatic re-authentication
+5. With 2FA enabled, re-authentication needs a PIN: call `kas_system` `create_session` with `params.otp` (sent as `session_2fa`). Calls without a valid session return an error asking for the PIN
+6. Optional: set `KAS_TOTP_SECRET` (Base32 secret from the KAS 2FA setup). The server then generates the PIN itself and re-authenticates without manual input. Trade-off: password and second factor live in the same environment
 
 ### SOAP XML Parser
 

@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import type { KasSession, McpResult } from "./types.js";
 
 const AUTH_URL = "https://kasapi.kasserver.com/soap/KasAuth.php";
@@ -123,19 +124,64 @@ function parseKasResponse(xml: string): unknown {
 }
 // --- Session & API ---
 
-async function getSession(): Promise<string> {
-  const now = Date.now();
-  if (session && session.expiresAt > now + 30_000) return session.token;
+const OTP_HINT = "OTP-PIN nötig: kas_system create_session mit params {otp: \"123456\"} aufrufen";
+
+function base32(src: string): Buffer {
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const clean = src.toUpperCase().replace(/[\s=-]/g, "");
+  let bits = "";
+  for (const ch of clean) {
+    const i = abc.indexOf(ch);
+    if (i < 0) throw new Error("KAS_TOTP_SECRET ist kein gültiges Base32");
+    bits += i.toString(2).padStart(5, "0");
+  }
+  const bytes: number[] = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+  return Buffer.from(bytes);
+}
+
+function totp(secret: string): string {
+  const ctr = Buffer.alloc(8);
+  ctr.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const h = createHmac("sha1", base32(secret)).update(ctr).digest();
+  const o = h[h.length - 1] & 0x0f;
+  const n = (h.readUInt32BE(o) & 0x7fffffff) % 1_000_000;
+  return n.toString().padStart(6, "0");
+}
+
+async function login(otp?: string): Promise<string> {
+  const secret = process.env.KAS_TOTP_SECRET;
+  const pin = otp ?? (secret ? totp(secret) : undefined);
   const user = process.env.KAS_LOGIN;
   const pwd = process.env.KAS_PASSWORD;
   if (!user || !pwd) throw new Error("KAS_LOGIN und KAS_PASSWORD nicht gesetzt");
   const xml = await soapPost(AUTH_URL, "urn:KasAuth", "KasAuth", {
     kas_login: user, kas_auth_type: "plain", kas_auth_data: pwd,
     session_lifetime: 3600, session_update_lifetime: "Y",
+    ...(pin ? { session_2fa: pin } : {}),
   });
-  const token = parseReturn(xml);
-  session = { token, expiresAt: now + 3_600_000 };
+  let token: string;
+  try { token = parseReturn(xml); }
+  catch (e) {
+    const m = e instanceof Error ? e.message : String(e);
+    throw new Error(m.includes("otp") ? `${m} - ${OTP_HINT}` : m);
+  }
+  session = { token, expiresAt: Date.now() + 3_600_000 };
   return token;
+}
+
+async function getSession(): Promise<string> {
+  if (session && session.expiresAt > Date.now() + 30_000) return session.token;
+  session = null;
+  return login();
+}
+
+export async function createSession(otp?: string): Promise<McpResult> {
+  if (otp !== undefined && !/^\d{6}$/.test(otp)) return err("otp muss 6 Ziffern haben");
+  session = null;
+  try { await login(otp); }
+  catch (e) { return err(`Auth-Fehler: ${e instanceof Error ? e.message : String(e)}`); }
+  return { content: [{ type: "text", text: "Session aktiv, 60 Minuten gültig, verlängert sich bei jedem Aufruf" }] };
 }
 
 export async function kasCall(action: string, params: Record<string, unknown> = {}): Promise<McpResult> {
@@ -146,7 +192,7 @@ export async function kasCall(action: string, params: Record<string, unknown> = 
   }
   let token: string;
   try { token = await getSession(); }
-  catch (e) { return err(`Auth-Fehler: ${String(e)}`); }
+  catch (e) { return err(`Auth-Fehler: ${e instanceof Error ? e.message : String(e)}`); }
 
   const doCall = async (tok: string) =>
     soapPost(API_URL, "urn:KasApi", "KasApi", {
@@ -163,11 +209,13 @@ export async function kasCall(action: string, params: Record<string, unknown> = 
 
     if (xml.includes("session_invalid") || xml.includes("session_not_exist")) {
       session = null;
-      token = await getSession();
+      try { token = await getSession(); }
+      catch (e) { return err(`Auth-Fehler: ${e instanceof Error ? e.message : String(e)}`); }
       xml = await doCall(token);
     }
 
     const result = parseKasResponse(xml);
+    if (session) session.expiresAt = Date.now() + 3_600_000;
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   } catch (e) {
     return err(`KAS Fehler bei ${action}: ${String(e)}`);

@@ -108,7 +108,7 @@ Actions:
     name: "kas_system",
     description: `Sessions, disk space, traffic.
 Actions:
-- create_session: create new auth session
+- create_session: params {otp} - log in with the 6-digit 2FA PIN (omit otp without 2FA or when KAS_TOTP_SECRET is set). Session lasts 60 min and is extended on every call. Call again when an error asks for an OTP PIN
 - get_space: disk space overview
 - get_space_usage: detailed space usage per directory
 - get_traffic: traffic statistics` + PF,
@@ -119,7 +119,7 @@ Actions:
 const READ_ACTIONS = new Set([
   "list", "list_tlds", "list_forwards", "list_lists", "list_filters",
   "get_resources", "get_settings", "get_server_info",
-  "get_space", "get_space_usage", "get_traffic",
+  "get_space", "get_space_usage", "get_traffic", "create_session",
 ]);
 
 function isWriteAction(action: string): boolean {
